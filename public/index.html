@@ -50,7 +50,7 @@
   <div id="library-view">
     <div class="header">
       <h3>Team Part Library</h3>
-      <button class="refresh-btn" onclick="loadLibrary()">Refresh</button>
+      <button class="refresh-btn" onclick="loadLibrary(true)">Refresh</button>
     </div>
     <input type="text" id="search" placeholder="Search parts, folders, or assemblies..." oninput="renderList()" />
     <div id="part-list">Scanning team folders...</div>
@@ -83,12 +83,13 @@
     let selectedItem = null;
     let activeConfigParams = [];
 
-    async function loadLibrary() {
+    async function loadLibrary(force = false) {
       const listEl = document.getElementById('part-list');
-      listEl.textContent = 'Scanning team folders...';
+      listEl.textContent = 'Loading team library...';
 
       try {
-        const res = await fetch('/api/library');
+        const url = force ? '/api/library?refresh=true' : '/api/library';
+        const res = await fetch(url);
         const data = await res.json();
         if (data.error) {
           listEl.textContent = `Error: ${data.error}`;
@@ -214,7 +215,7 @@
         if (p.type === 'boolean') {
           return `${p.id}=${el.checked}`;
         }
-        return `${p.id}=${el.value}`;
+        return `${p.id}=${encodeURIComponent(el.value)}`;
       });
 
       const configString = parts.join(';');
