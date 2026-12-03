@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Team Part Inserter</title>
+  <style>
+    body { font-family: -apple-system, sans-serif; padding: 12px; color: #222; margin: 0; font-size: 13px; }
+    .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+    h3 { margin: 0; font-size: 15px; }
+    .refresh-btn { background: #eee; color: #333; padding: 4px 8px; font-size: 11px; border: 1px solid #ccc; border-radius: 4px; cursor: pointer; }
+    input[type="text"], input[type="number"], select {
+      width: 100%; box-sizing: border-box; padding: 7px;
+      margin-bottom: 10px; border: 1px solid #ccc; border-radius: 4px; font-size: 12px;
+    }
+    .part-card {
+      border: 1px solid #e0e0e0; border-radius: 6px; padding: 10px;
+      margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center;
+      background: #fff;
+    }
+    .part-card:hover { border-color: #1b5faa; }
+    .part-info { max-width: 68%; }
+    .part-name { font-weight: 600; font-size: 13px; }
+    .part-meta { font-size: 11px; color: #666; margin-top: 3px; line-height: 1.3; }
+    .badge {
+      display: inline-block; padding: 1px 5px; border-radius: 3px;
+      font-size: 10px; background: #eef4fc; color: #1b5faa; margin-right: 4px;
+    }
+    button.primary {
+      background: #1b5faa; color: white; border: none;
+      padding: 6px 12px; border-radius: 4px; cursor: pointer; font-size: 12px;
+    }
+    button.primary:hover { background: #144882; }
+    button.primary:disabled { background: #999; cursor: not-allowed; }
+    button.secondary {
+      background: #f0f0f0; color: #333; border: 1px solid #ccc;
+      padding: 6px 10px; border-radius: 4px; cursor: pointer; font-size: 12px;
+    }
+    #config-view { display: none; }
+    .field-group { margin-bottom: 10px; }
+    .field-group label { display: block; font-weight: 600; font-size: 12px; margin-bottom: 4px; }
+    .checkbox-row { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
+    #status {
+      position: sticky; bottom: 0; background: #f8f9fa; padding: 8px;
+      font-size: 12px; border-top: 1px solid #ddd; margin-top: 10px;
+    }
+  </style>
+</head>
+<body>
+  <!-- LIBRARY VIEW -->
+  <div id="library-view">
+    <div class="header">
+      <h3>Team Part Library</h3>
+      <button class="refresh-btn" onclick="loadLibrary()">Refresh</button>
+    </div>
+    <input type="text" id="search" placeholder="Search parts, folders, or assemblies..." oninput="renderList()" />
+    <div id="part-list">Scanning team folders...</div>
+  </div>
+
+  <!-- CONFIGURATION VIEW -->
+  <div id="config-view">
+    <div class="header">
+      <button class="secondary" onclick="showLibrary()">← Back</button>
+      <span id="config-badge" class="badge"></span>
+    </div>
+    <h3 id="config-title" style="margin: 8px 0 12px 0;">Configure Part</h3>
+    <div id="config-fields"></div>
+    <button id="confirm-insert-btn" class="primary" style="width: 100%; padding: 9px;" onclick="confirmInsert()">
+      Insert into Assembly
+    </button>
+  </div>
+
+  <div id="status">Ready</div>
+
+  <script>
+    const params = new URLSearchParams(window.location.search);
+    const context = {
+      targetDocumentId: params.get('documentId'),
+      targetWorkspaceId: params.get('workspaceId'),
+      targetElementId: params.get('elementId')
+    };
+
+    let allItems = [];
+    let selectedItem = null;
+    let activeConfigParams = [];
+
+    async function loadLibrary() {
+      const listEl = document.getElementById('part-list');
+      listEl.textContent = 'Scanning team folders...';
+
+      try {
+        const res = await fetch('/api/library');
+        const data = await res.json();
+        if (data.error) {
+          listEl.textContent = `Error: ${data.error}`;
+          return;
+        }
+        allItems = data;
+        renderList();
+      } catch (e) {
+        listEl.textContent = 'Failed to load library from server.';
+      }
+    }
+
+    function renderList() {
+      const query = document.getElementById('search').value.toLowerCase();
+      const container = document.getElementById('part-list');
+
+      const filtered = allItems.filter(item =>
+        item.docName.toLowerCase().includes(query) ||
+        item.elementName.toLowerCase().includes(query) ||
+        (item.folderName && item.folderName.toLowerCase().includes(query))
+      );
+
+      if (filtered.length === 0) {
+        container.innerHTML = '<p style="color:#666;">No versioned parts or assemblies found in folders.</p>';
+        return;
+      }
+
+      container.innerHTML = filtered.map(item => `
+        <div class="part-card">
+          <div class="part-info">
+            <div class="part-name">${item.docName}</div>
+            <div class="part-meta">
+              <span class="badge">${item.isAssembly ? 'Assembly' : 'Part Studio'}</span>
+              ${item.folderName ? item.folderName + ' • ' : ''}${item.elementName}
+            </div>
+          </div>
+          <button class="primary" onclick="selectItem(${allItems.indexOf(item)})">Select</button>
+        </div>
+      `).join('');
+    }
+
+    async function selectItem(index) {
+      selectedItem = allItems[index];
+      const statusEl = document.getElementById('status');
+      statusEl.textContent = `Checking options for ${selectedItem.docName}...`;
+
+      try {
+        const query = new URLSearchParams({
+          documentId: selectedItem.documentId,
+          versionId: selectedItem.versionId,
+          elementId: selectedItem.elementId
+        });
+        const res = await fetch(`/api/config?${query}`);
+        activeConfigParams = await res.json();
+
+        // If the part has NO configurations, insert it immediately!
+        if (!activeConfigParams || activeConfigParams.length === 0) {
+          await sendInsertRequest(null);
+          return;
+        }
+
+        // Otherwise, show the configuration form
+        document.getElementById('library-view').style.display = 'none';
+        document.getElementById('config-view').style.display = 'block';
+        document.getElementById('config-title').textContent = `${selectedItem.docName} (${selectedItem.elementName})`;
+        document.getElementById('config-badge').textContent = selectedItem.isAssembly ? 'Assembly' : 'Part Studio';
+
+        const fieldsEl = document.getElementById('config-fields');
+        fieldsEl.innerHTML = activeConfigParams.map(p => {
+          if (p.type === 'enum') {
+            const opts = p.options.map(o =>
+              `<option value="${o.id}" ${o.id === p.defaultValue ? 'selected' : ''}>${o.name}</option>`
+            ).join('');
+            return `
+              <div class="field-group">
+                <label>${p.name}</label>
+                <select id="cfg-${p.id}">${opts}</select>
+              </div>
+            `;
+          }
+          if (p.type === 'quantity') {
+            return `
+              <div class="field-group">
+                <label>${p.name} (${p.units})</label>
+                <input type="number" step="any" id="cfg-${p.id}" value="${p.defaultValue}" />
+              </div>
+            `;
+          }
+          if (p.type === 'boolean') {
+            return `
+              <div class="checkbox-row">
+                <input type="checkbox" id="cfg-${p.id}" ${p.defaultValue ? 'checked' : ''} />
+                <label for="cfg-${p.id}" style="margin:0; font-weight:600;">${p.name}</label>
+              </div>
+            `;
+          }
+          return `
+            <div class="field-group">
+              <label>${p.name}</label>
+              <input type="text" id="cfg-${p.id}" value="${p.defaultValue}" />
+            </div>
+          `;
+        }).join('');
+
+        statusEl.textContent = 'Set options and click Insert';
+      } catch (e) {
+        statusEl.textContent = 'Error loading part configuration.';
+      }
+    }
+
+    function showLibrary() {
+      document.getElementById('config-view').style.display = 'none';
+      document.getElementById('library-view').style.display = 'block';
+      document.getElementById('status').textContent = 'Ready';
+    }
+
+    async function confirmInsert() {
+      const parts = activeConfigParams.map(p => {
+        const el = document.getElementById(`cfg-${p.id}`);
+        if (p.type === 'quantity') {
+          return `${p.id}=${el.value}+${p.units}`;
+        }
+        if (p.type === 'boolean') {
+          return `${p.id}=${el.checked}`;
+        }
+        return `${p.id}=${el.value}`;
+      });
+
+      const configString = parts.join(';');
+      await sendInsertRequest(configString);
+    }
+
+    async function sendInsertRequest(configuration) {
+      const statusEl = document.getElementById('status');
+      const btn = document.getElementById('confirm-insert-btn');
+      if (btn) btn.disabled = true;
+      statusEl.textContent = `Inserting ${selectedItem.docName}...`;
+
+      try {
+        const res = await fetch('/api/insert-part', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...context,
+            sourceDocumentId: selectedItem.documentId,
+            sourceVersionId: selectedItem.versionId,
+            sourceElementId: selectedItem.elementId,
+            isAssembly: selectedItem.isAssembly,
+            configuration
+          })
+        });
+
+        const result = await res.json();
+        statusEl.textContent = result.success
+          ? `Inserted: ${selectedItem.docName}`
+          : `Error: ${result.error}`;
+      } catch (e) {
+        statusEl.textContent = 'Network error contacting server';
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    loadLibrary();
+  </script>
+</body>
+</html>
